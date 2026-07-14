@@ -61,8 +61,9 @@ HOTKEY_SCREENSHOT = os.getenv("HOTKEY_SCREENSHOT", "<cmd>+<shift>+9")
 # Live provider switch (context is retained either way).
 HOTKEY_PROVIDER_GROQ   = os.getenv("HOTKEY_PROVIDER_GROQ",   "<cmd>+<shift>+1")
 HOTKEY_PROVIDER_GEMINI = os.getenv("HOTKEY_PROVIDER_GEMINI", "<cmd>+<shift>+2")
-# Show the command legend in the overlay.
-HOTKEY_HELP = os.getenv("HOTKEY_HELP", "<cmd>+<shift>+h")
+# Hide (and unpin) the overlay. Show the command legend.
+HOTKEY_HIDE = os.getenv("HOTKEY_HIDE", "<cmd>+<shift>+h")
+HOTKEY_HELP = os.getenv("HOTKEY_HELP", "<cmd>+<shift>+/")
 
 
 def pretty_chord(chord: str) -> str:
@@ -210,7 +211,7 @@ _MAC_KEYCODES = {
     # Arrow keys (used for answer-history navigation).
     "left": 123, "right": 124, "down": 125, "up": 126,
     # Punctuation used for toggles.
-    "'": 39, "quote": 39,
+    "'": 39, "quote": 39, "/": 44, "slash": 44,
 }
 
 _MOD_ALIASES = {
@@ -258,6 +259,7 @@ def start_hotkey_listener(
     on_provider_groq: Optional[Callable[[], None]] = None,
     on_provider_gemini: Optional[Callable[[], None]] = None,
     on_help: Optional[Callable[[], None]] = None,
+    on_hide: Optional[Callable[[], None]] = None,
 ) -> None:
     """
     Blocks, running a global-hotkey listener until stop_event is set.
@@ -372,6 +374,13 @@ def start_hotkey_listener(
         except Exception as e:
             print(f"[HOTKEY] help failed: {e}")
 
+    def _run_hide() -> None:
+        print("[HOTKEY] Cmd+Shift+H — hide overlay ...")
+        try:
+            on_hide()
+        except Exception as e:
+            print(f"[HOTKEY] hide failed: {e}")
+
     def _spawn(fn) -> None:
         threading.Thread(target=fn, daemon=True).start()
 
@@ -411,6 +420,9 @@ def start_hotkey_listener(
     if on_help is not None:
         handler_map[HOTKEY_HELP] = lambda: _spawn(_run_help)
         consume_chords.add(HOTKEY_HELP)
+    if on_hide is not None:
+        handler_map[HOTKEY_HIDE] = lambda: _spawn(_run_hide)
+        consume_chords.add(HOTKEY_HIDE)
 
     if not DOUBLE_CMD_RECALL:
         on_recall = None

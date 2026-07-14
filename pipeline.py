@@ -333,7 +333,7 @@ def build_commands_legend() -> str:
         f"**{pc(sq.HOTKEY_PROVIDER_GROQ)}** Groq  ·  **{pc(sq.HOTKEY_PROVIDER_GEMINI)}** Gemini   (now: {active})",
         f"**{pc(sq.HOTKEY_BACK)} / {pc(sq.HOTKEY_FORWARD)}** — older / newer answer",
         f"**double-tap ⌘** — newest answer",
-        f"**{pc(sq.HOTKEY_HELP)}** — show this help",
+        f"**{pc(sq.HOTKEY_HIDE)}** — hide overlay   ·   **{pc(sq.HOTKEY_HELP)}** — this help",
         f"**{pc(sq.HOTKEY_CLEAR)}** — clear memory",
         "",
         "Drag the header to move. Spoken questions are answered automatically.",
@@ -342,8 +342,13 @@ def build_commands_legend() -> str:
 
 
 def on_show_help() -> None:
-    """Cmd+Shift+H: show the command legend in the overlay."""
+    """Cmd+Shift+/: show the command legend in the overlay."""
     overlay.replace_signal.emit(build_commands_legend())
+
+
+def on_hide_overlay() -> None:
+    """Cmd+Shift+H: unpin and hide the overlay."""
+    overlay.hide_signal.emit()
 
 
 def on_clear_memory() -> None:
@@ -554,6 +559,7 @@ def main():
                 "on_provider_groq": on_provider_groq,
                 "on_provider_gemini": on_provider_gemini,
                 "on_help": on_show_help,
+                "on_hide": on_hide_overlay,
             },
             daemon=True,
             name="HotkeyThread",
