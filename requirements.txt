@@ -1,0 +1,40 @@
+# Clutch.ai — Requirements
+# Install all: pip install -r requirements.txt
+
+# Audio capture & transcription
+faster-whisper==1.1.1
+sounddevice==0.5.1
+numpy>=1.26.4,<3
+
+# Embeddings & vector DB
+sentence-transformers==3.4.1
+chromadb==0.6.3
+# posthog 6+ changed capture() signature and breaks chromadb 0.6.x telemetry calls
+posthog>=3,<6
+
+# Document ingestion
+langchain==0.3.23
+langchain-community==0.3.21
+pypdf==5.4.0
+
+# LLM
+groq==0.23.0
+requests==2.32.3
+
+# ML / Training (torch wheels: 3.14+ needs 2.9+)
+torch>=2.5.1,<2.6; python_version < "3.14"
+torch>=2.9.0,<3; python_version >= "3.14"
+scikit-learn==1.6.1
+matplotlib==3.10.1
+
+# UI
+PyQt5==5.15.9
+
+# Global hotkeys for on-demand screen queries (Cmd+Shift+G / Cmd+Shift+I)
+pynput>=1.7,<2
+
+# Config
+python-dotenv==1.0.1
+
+# Datasets (for classifier training, optional)
+datasets==3.5.0
