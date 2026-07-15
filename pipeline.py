@@ -35,6 +35,7 @@ from rag.retriever import retrieve, retrieve_resume, verify_collection_exists
 
 from llm.hint_gen import generate_hint
 from llm import gemini_gen, memory, query_gen
+import question_log
 from audio.capture import start_capture
 from capture.screen_query import start_hotkey_listener
 from ui.overlay import HintOverlay
@@ -180,6 +181,10 @@ def _process_question(text: str) -> None:
             print(f"[CLASSIFY] Skipping — confidence {confidence:.1f}% < {MIN_CLASSIFIER_CONFIDENCE}%.")
             return
 
+        # Passed noise + confidence gates → this is a real interview question.
+        # Log the clean question (garbage already filtered out by the classifier).
+        question_log.log_question(text, qtype=label, source="audio", confidence=confidence)
+
         # Route retrieval by question type
         if label == "personal_behavioral":
             try:
@@ -264,6 +269,7 @@ def _read_image_b64(image_path: str):
 
 def on_text_query(text: str) -> None:
     """Cmd+Shift+G: answer about the user's selected text (Groq-first)."""
+    question_log.log_question(text, qtype="selected-text", source="text")
     _run_gemini_query(
         text,
         lambda cb: query_gen.generate_from_text(text, on_chunk=cb),

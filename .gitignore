@@ -3,6 +3,8 @@ db/
 # Personal resume — source for RAG, contains contact info. Keep out of git.
 data/notes/*.pdf
 data/resume/
+# Captured interview questions log (personal runtime data)
+data/interview_questions.csv
 models/question_clf.pkl
 __pycache__/
 *.pyc
