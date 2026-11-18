@@ -93,7 +93,40 @@ MIN_CLASSIFIER_CONFIDENCE = float(os.getenv("MIN_CLASSIFIER_CONFIDENCE", "65"))
 # transcripts (natural pauses). We hold the merge flush while the interviewer is
 # STILL SPEAKING (speech-start events) and only answer after they've been quiet
 # for MERGE_WINDOW_SECONDS. This captures the whole question, however long.
-MERGE_WINDOW_SECONDS = float(os.getenv("MERGE_WINDOW_SECONDS", "2.2"))
+MERGE_WINDOW_SECONDS = float(os.getenv("MERGE_WINDOW_SECONDS", "1.0"))
+# When the last words sound unfinished ("... normalization, and"), wait longer.
+MERGE_INCOMPLETE_SECONDS = float(os.getenv("MERGE_INCOMPLETE_SECONDS", "2.4"))
+_DANGLING = {"and", "or", "but", "so", "because", "like", "the", "a", "an", "to",
+             "of", "with", "for", "in", "on", "is", "are", "versus", "vs", "then", "if"}
+_t_speech_end = 0.0   # when the interviewer last stopped talking (perf_counter)
+
+
+def _sounds_unfinished(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if t.endswith((",", "-", "…")):
+        return True
+    last = t.rstrip(".?!").split()[-1] if t.rstrip(".?!").split() else ""
+    return last in _DANGLING and not t.endswith(("?", "."))
+
+
+def _log_timing(**parts) -> None:
+    """Print a per-question timing breakdown and append it to data/timings.csv."""
+    line = " · ".join(f"{k} {v:.0f}ms" if isinstance(v, (int, float)) else f"{k} {v}"
+                      for k, v in parts.items())
+    print(f"[TIMING] {line}")
+    try:
+        from datetime import datetime
+        from pathlib import Path
+        f = Path(__file__).resolve().parent / "data" / "timings.csv"
+        new_file = not f.exists()
+        with f.open("a", encoding="utf-8") as fh:
+            if new_file:
+                fh.write("time,details\n")
+            fh.write(f'{datetime.now().isoformat(timespec="seconds")},"{line}"\n')
+    except Exception:
+        pass
 _pending_lock = threading.Lock()
 _pending_text: list = []
 _pending_timer: threading.Timer = None
@@ -105,7 +138,9 @@ def _arm_merge_timer_locked() -> None:
     global _pending_timer
     if _pending_timer is not None:
         _pending_timer.cancel()
-    _pending_timer = threading.Timer(MERGE_WINDOW_SECONDS, _flush_pending)
+    last = _pending_text[-1] if _pending_text else ""
+    wait = MERGE_INCOMPLETE_SECONDS if _sounds_unfinished(last) else MERGE_WINDOW_SECONDS
+    _pending_timer = threading.Timer(wait, _flush_pending)
     _pending_timer.daemon = True
     _pending_timer.start()
 
@@ -124,7 +159,9 @@ def on_speech_start() -> None:
 
 def on_speech_end() -> None:
     """An utterance finished → start the quiet-gap countdown to flush."""
-    global _speech_active
+    global _speech_active, _t_speech_end
+    import time as _t
+    _t_speech_end = _t.perf_counter()
     if overlay is not None:
         overlay.status_signal.emit("transcribing")
     with _pending_lock:
@@ -172,8 +209,17 @@ def _process_question(text: str) -> None:
         5. personal_behavioral → resume retrieval → OPEN/DETAIL/CLOSE scaffold (streamed)
         6. Stream tokens to overlay in real time; emit final formatted hint when done
     """
+    import time as _t
+    t_start = _t.perf_counter()
+    waited = (t_start - _t_speech_end) * 1000 if _t_speech_end else 0
+    try:
+        from audio import capture as _cap
+        asr = getattr(_cap, "LAST_ASR", {}) or {}
+    except Exception:
+        asr = {}
     try:
         label, confidence = predict(text)
+        t_cls = _t.perf_counter()
         print(f"[CLASSIFY] {label} ({confidence:.1f}%) | '{text[:80]}'")
 
         # Noise = background speech, filler, candidate's own answers
@@ -209,11 +255,27 @@ def _process_question(text: str) -> None:
                 print(f"[RETRIEVE] Warning: {e}. Proceeding without context.")
                 chunks = []
 
+        t_ret = _t.perf_counter()
+        first_tok = []
+
         # Stream tokens to overlay as they arrive, then emit final formatted hint
         def _stream_chunk(partial: str):
+            if not first_tok:
+                first_tok.append(_t.perf_counter())
             overlay.stream_signal.emit(partial)
 
         hint = generate_hint(text, chunks, question_type=label, on_chunk=_stream_chunk)
+        t_done = _t.perf_counter()
+        _log_timing(
+            speech_end_to_start=waited,
+            transcribe=f'{asr.get("ms", 0):.0f}ms ({asr.get("provider", "?")})',
+            classify=(t_cls - t_start) * 1000,
+            retrieve=(t_ret - t_cls) * 1000,
+            first_word=((first_tok[0] if first_tok else t_done) - t_ret) * 1000,
+            answer_total=(t_done - t_ret) * 1000,
+            speech_end_to_first_word=((first_tok[0] if first_tok else t_done) - _t_speech_end) * 1000
+            if _t_speech_end else 0,
+        )
         print(f"[HINT]\n{hint}")
 
         # Remember this turn so follow-up questions (spoken or via hotkey) have context.
@@ -255,7 +317,10 @@ def _run_gemini_query(question_label: str, generate, image_ctx=None) -> None:
         overlay.question_signal.emit(question_label.rstrip(":") if src == "text" else
                                      ("Screen region" if "region" in question_label.lower() else "Full screen"), src)
         overlay.status_signal.emit("thinking")
+        import time as _t
+        _t0 = _t.perf_counter()
         answer = generate(_stream_chunk)
+        _log_timing(hotkey=src, answer_total=(_t.perf_counter() - _t0) * 1000)
         print(f"[HOTKEY] Answer:\n{answer}")
         if image_ctx is not None:
             memory.add_image_turn(answer, image_ctx[0], image_ctx[1], question=question_label)
@@ -553,6 +618,19 @@ def main():
             retrieve("binary search tree", k=1)    # warms RAG embedder + ChromaDB
         except Exception as e:
             print(f"[PREWARM] RAG warm-up failed (collection may not exist yet): {e}")
+
+        try:
+            retrieve_resume("tell me about yourself", k=1)
+            from rag.retriever import _get_reranker
+            _get_reranker()                         # cross-encoder used on every technical question
+        except Exception as e:
+            print(f"[PREWARM] Reranker warm-up failed: {e}")
+        try:
+            import requests
+            requests.get("https://api.groq.com/openai/v1/models", timeout=5,
+                         headers={"Authorization": f"Bearer {os.getenv('GROQ_API_KEY', '')}"})
+        except Exception:
+            pass                                    # just opens DNS/TLS so the first call is quick
 
         elapsed = (time.perf_counter() - t0) * 1000
         print(f"[PREWARM] All models hot in {elapsed:.0f}ms ✓")

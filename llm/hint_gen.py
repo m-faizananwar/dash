@@ -248,25 +248,30 @@ def _groq_keys() -> List[str]:
     return out
 
 
+GROQ_FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
+
+
 def _call_groq(
     system: str,
     user: str,
     api_key: str,
     on_chunk: Optional[Callable[[str], None]] = None,
+    model: Optional[str] = None,
 ) -> str:
+    GROQ_MODEL_ = model or GROQ_MODEL
     from groq import Groq
-    client = Groq(api_key=api_key)
+    client = Groq(api_key=api_key, max_retries=0, timeout=20.0)
     t0 = time.perf_counter()
 
     if on_chunk is not None:
         # ── Streaming mode ─────────────────────────────────────────────────
         stream = client.chat.completions.create(
-            model=GROQ_MODEL,
+            model=GROQ_MODEL_,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user",   "content": user},
             ],
-            max_tokens=token_budget(GROQ_MODEL, MAX_TOKENS), extra_body=groq_extra(GROQ_MODEL),
+            max_tokens=token_budget(GROQ_MODEL_, MAX_TOKENS), extra_body=groq_extra(GROQ_MODEL_),
             temperature=TEMPERATURE,
             stream=True,
         )
@@ -282,16 +287,16 @@ def _call_groq(
     else:
         # ── Non-streaming fallback ─────────────────────────────────────────
         response = client.chat.completions.create(
-            model=GROQ_MODEL,
+            model=GROQ_MODEL_,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user",   "content": user},
             ],
-            max_tokens=token_budget(GROQ_MODEL, MAX_TOKENS), extra_body=groq_extra(GROQ_MODEL),
+            max_tokens=token_budget(GROQ_MODEL_, MAX_TOKENS), extra_body=groq_extra(GROQ_MODEL_),
             temperature=TEMPERATURE,
         )
         elapsed = (time.perf_counter() - t0) * 1000
-        print(f"[HINT] Groq ({GROQ_MODEL}) {elapsed:.0f}ms")
+        print(f"[HINT] Groq ({GROQ_MODEL_}) {elapsed:.0f}ms")
         return response.choices[0].message.content.strip()
 
 
@@ -411,11 +416,14 @@ def generate_hint(
     from llm import runtime
 
     def _try_groq() -> Optional[str]:
-        for i, key in enumerate(_groq_keys()):
-            try:
-                return _call_groq(system, user, api_key=key, on_chunk=on_chunk)
-            except Exception as e:
-                print(f"[HINT] Groq key #{i} failed ({e}).")
+        # Each Groq model has its own per-minute token budget, so if the main
+        # model is rate-limited the smaller one answers instead of waiting.
+        for model in dict.fromkeys([GROQ_MODEL, GROQ_FALLBACK_MODEL]):
+            for i, key in enumerate(_groq_keys()):
+                try:
+                    return _call_groq(system, user, api_key=key, on_chunk=on_chunk, model=model)
+                except Exception as e:
+                    print(f"[HINT] Groq {model} key #{i} failed ({str(e)[:160]}).")
         return None
 
     def _try_gemini() -> Optional[str]:

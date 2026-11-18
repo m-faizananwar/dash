@@ -104,13 +104,15 @@ def _call_groq(user_content, model: str,
     """
     keys = _groq_keys()
     last_err = None
-    for i, key in enumerate(keys):
-        try:
-            return _call_groq_with_key(key, user_content, model, on_chunk, image_history)
-        except Exception as e:
-            last_err = e
-            if i + 1 < len(keys):
-                print(f"[QUERY] Groq key #{i} failed ({e}); trying next key ...")
+    fallback = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
+    models = [model] if model == GROQ_VISION_MODEL else list(dict.fromkeys([model, fallback]))
+    for m in models:
+        for i, key in enumerate(keys):
+            try:
+                return _call_groq_with_key(key, user_content, m, on_chunk, image_history)
+            except Exception as e:
+                last_err = e
+                print(f"[QUERY] Groq {m} key #{i} failed ({str(e)[:160]}); trying next ...")
     raise last_err if last_err else RuntimeError("No Groq keys configured")
 
 
@@ -118,7 +120,7 @@ def _call_groq_with_key(api_key: str, user_content, model: str,
                         on_chunk: Optional[Callable[[str], None]] = None,
                         image_history: bool = False) -> str:
     from groq import Groq
-    client = Groq(api_key=api_key)
+    client = Groq(api_key=api_key, max_retries=0, timeout=20.0)
     messages = (
         [{"role": "system", "content": SYSTEM_PROMPT}]
         + _memory_messages(image_history=image_history)
