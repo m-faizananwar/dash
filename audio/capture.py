@@ -411,6 +411,7 @@ _AVG_LOGPROB_MIN = float(os.getenv("WHISPER_AVG_LOGPROB_MIN", "-0.9"))  # drop s
 TRANSCRIBE_PROVIDER = os.getenv("TRANSCRIBE_PROVIDER", "groq").strip().lower()
 GROQ_WHISPER_MODEL  = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
 _groq_asr_client = None
+LAST_ASR = {"ms": 0.0, "provider": ""}   # read by the pipeline's timing log
 
 
 def _gate_and_clean(segments) -> str:
@@ -458,7 +459,8 @@ def _transcribe_groq(audio: np.ndarray) -> str:
     )
     data = resp if isinstance(resp, dict) else resp.model_dump() if hasattr(resp, "model_dump") else dict(resp)
     segments = data.get("segments") or [{"text": data.get("text", "")}]
-    print(f"[AUDIO] Groq {GROQ_WHISPER_MODEL} {(time.perf_counter() - t0) * 1000:.0f}ms")
+    LAST_ASR.update(ms=(time.perf_counter() - t0) * 1000, provider="groq")
+    print(f"[AUDIO] Groq {GROQ_WHISPER_MODEL} {LAST_ASR['ms']:.0f}ms")
     return _gate_and_clean(segments)
 
 
@@ -480,6 +482,7 @@ def _transcribe(audio: np.ndarray) -> str:
 def _transcribe_local(audio: np.ndarray) -> str:
     """Transcribe with the local faster-whisper model (CPU, int8)."""
     model = _get_whisper_model()
+    _t_local = time.perf_counter()
 
     segments, _info = model.transcribe(
         audio,
@@ -497,7 +500,9 @@ def _transcribe_local(audio: np.ndarray) -> str:
         word_timestamps=False,
     )
 
-    return _gate_and_clean(segments)
+    result = _gate_and_clean(segments)
+    LAST_ASR.update(ms=(time.perf_counter() - _t_local) * 1000, provider="local")
+    return result
 
 
 # ---------------------------------------------------------------------------

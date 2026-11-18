@@ -147,6 +147,31 @@ def get_selected_text() -> str:
 # Region screenshot (macOS)
 # ---------------------------------------------------------------------------
 
+def _shrink_image(path: str) -> str:
+    """Retina screenshots are 1MB+ PNGs. Downscale to at most SCREENSHOT_MAX_WIDTH
+    and save as JPEG so the upload is ~5-10x smaller and uses far fewer vision
+    tokens (Groq's free tier allows 8,000 tokens a minute per model)."""
+    try:
+        from PIL import Image
+        max_w = int(os.getenv("SCREENSHOT_MAX_WIDTH", "1600"))
+        im = Image.open(path)
+        im = im.convert("RGB")
+        if im.width > max_w:
+            im = im.resize((max_w, round(im.height * max_w / im.width)), Image.LANCZOS)
+        out = path.rsplit(".", 1)[0] + ".jpg"
+        im.save(out, "JPEG", quality=int(os.getenv("SCREENSHOT_JPEG_QUALITY", "82")), optimize=True)
+        before, after = os.path.getsize(path), os.path.getsize(out)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        print(f"[HOTKEY] Screenshot {before // 1024}KB → {after // 1024}KB")
+        return out
+    except Exception as e:
+        print(f"[HOTKEY] Could not shrink screenshot ({e}); sending original")
+        return path
+
+
 def capture_region_image() -> Optional[str]:
     """
     Interactive drag-to-select region capture via macOS `screencapture -i`.
@@ -165,7 +190,7 @@ def capture_region_image() -> Optional[str]:
         return None
     # If the user cancels (Esc), screencapture leaves a 0-byte file.
     if os.path.exists(path) and os.path.getsize(path) > 0:
-        return path
+        return _shrink_image(path)
     try:
         os.remove(path)
     except OSError:
@@ -191,7 +216,7 @@ def capture_fullscreen_image() -> Optional[str]:
         print(f"[HOTKEY] Full-screen screencapture failed: {e}")
         return None
     if os.path.exists(path) and os.path.getsize(path) > 0:
-        return path
+        return _shrink_image(path)
     try:
         os.remove(path)
     except OSError:
