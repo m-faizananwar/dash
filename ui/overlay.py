@@ -253,6 +253,14 @@ class HintOverlay(QWidget):
         self.replace_signal.connect(self.show_single)
         self.pin_signal.connect(self.set_pinned)
         self.hide_signal.connect(self.hide_and_unpin)
+        # Live feedback: animated "thinking" row on a pending card, and a
+        # pulsing status dot while listening or answering.
+        self._pending_lbl = None
+        self._pending_t0 = 0.0
+        self._pending_tick = 0
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(120)
+        self._anim_timer.timeout.connect(self._animate)
         self.question_signal.connect(self.set_question)
         self.status_signal.connect(self.set_status)
         self.model_signal.connect(self.set_model)
@@ -306,15 +314,22 @@ class HintOverlay(QWidget):
         self._conv_scroll.setFixedHeight(max(60, min(needed + 2, max_body)))
         self.adjustSize()
         self._reposition()
-        if not getattr(self, "_resize_again", False):
+        if not getattr(self, "_in_second_pass", False):
             # Wrapped labels only know their final height after one layout
-            # pass, so measure once more on the next tick and pin to the newest.
-            self._resize_again = True
-            QTimer.singleShot(0, self._resize_second_pass)
+            # pass, so measure once more shortly after the LAST change and pin
+            # the view to the newest card. Restarting the timer coalesces bursts.
+            if not hasattr(self, "_relayout_timer"):
+                self._relayout_timer = QTimer(self)
+                self._relayout_timer.setSingleShot(True)
+                self._relayout_timer.timeout.connect(self._resize_second_pass)
+            self._relayout_timer.start(30)
 
     def _resize_second_pass(self) -> None:
-        self._resize_to_content()
-        self._resize_again = False
+        self._in_second_pass = True
+        try:
+            self._resize_to_content()
+        finally:
+            self._in_second_pass = False
         self._scroll_to_newest()
 
     def _reposition(self) -> None:
@@ -470,18 +485,86 @@ class HintOverlay(QWidget):
         return n.replace("-instruct", "").replace("-versatile", "")
 
     def set_status(self, state: str) -> None:
-        label, dot = STATUS_STYLE.get(state, STATUS_STYLE["ready"])
         self._status = state
-        self._live_badge.setText(
-            f'<span style="color:{dot};">●</span>&nbsp;<span style="color:{TEXT_PRIMARY};">{label}</span>')
-        self._live_badge.setStyleSheet(self._chip_css())
+        self._render_status()
+        if not hasattr(self, "_anim_timer"):
+            return
+        if state in ("listening", "thinking", "transcribing"):
+            self._anim_timer.start()
+        elif self._pending_lbl is None:
+            self._anim_timer.stop()
+        if state == "error" and self._pending_lbl is not None:
+            try:
+                self._pending_lbl.setText(
+                    '<span style="color:#f87171;">●</span>&nbsp;&nbsp;'
+                    f'<span style="color:{TEXT_MUTED};">Something went wrong. Check the Terminal window.</span>')
+            except RuntimeError:
+                pass
+            self._pending_lbl = None
+            self._streaming_card = None
+            self._resize_to_content()
+            self._reset_hide_timer()
+
+    def _render_status(self, pulse: bool = False) -> None:
+        label, dot = STATUS_STYLE.get(getattr(self, "_status", "ready"), STATUS_STYLE["ready"])
+        live = getattr(self, "_status", "ready") in ("listening", "thinking", "transcribing")
+        if pulse and live and (getattr(self, "_pending_tick", 0) // 4) % 2:
+            dot_html = f'<span style="color:{dot}; ">○</span>'
+        else:
+            dot_html = f'<span style="color:{dot};">●</span>'
+        border = dot if live else CARD_BORDER
+        self._live_badge.setText(f'{dot_html}&nbsp;<span style="color:{TEXT_PRIMARY};">{label}</span>')
+        self._live_badge.setStyleSheet(self._chip_css(bg=BADGE_BG, border=border))
 
     def set_model(self, name: str) -> None:
         self._model_chip.setText(self._short_model(name))
 
     def set_question(self, question: str, source: str = "voice") -> None:
-        """Remember the question so it is shown above the next answer card."""
+        """A question was received: show it RIGHT AWAY in a new card with a live
+        'Sending… / Thinking…' row, so you can see it's being processed before
+        the first word of the answer arrives."""
+        import time as _t
         self._pending_question = ((question or "").strip(), (source or "voice").strip())
+        card = self._new_card()
+        lbl = QLabel()
+        lbl.setTextFormat(Qt.RichText)
+        lbl.setStyleSheet(f"font-family: {FONT_STACK}; font-size: 12px; background: transparent; border: none;")
+        card["layout"].addWidget(lbl)
+        self._streaming_card = card
+        self._pending_lbl = lbl
+        self._pending_t0 = _t.monotonic()
+        self._pending_tick = 0
+        self._animate()
+        self._anim_timer.start()
+        self._pos_chip.hide()
+        self._ensure_visible()
+        self._resize_to_content()
+        self._scroll_to_newest()
+        self._hide_timer.stop()
+
+    def _animate(self) -> None:
+        """Advance the pending-row spinner and the status-dot pulse."""
+        import time as _t
+        self._pending_tick += 1
+        if self._pending_lbl is not None:
+            frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+            spin = frames[self._pending_tick % len(frames)]
+            elapsed = _t.monotonic() - self._pending_t0
+            step = "Sending to model" if elapsed < 0.6 else "Thinking"
+            try:
+                self._pending_lbl.setText(
+                    f'<span style="color:{ACCENT_HEX}; font-family:{MONO_STACK};">{spin}</span>'
+                    f'&nbsp;&nbsp;<span style="color:{TEXT_MUTED};">{step}…</span>'
+                    f'&nbsp;&nbsp;<span style="color:{TEXT_DIM}; font-family:{MONO_STACK};">{elapsed:.1f}s</span>')
+            except RuntimeError:      # label already deleted
+                self._pending_lbl = None
+        self._render_status(pulse=True)
+
+    def _stop_pending(self) -> None:
+        self._pending_lbl = None
+        if self._status not in ("listening", "thinking", "transcribing"):
+            self._anim_timer.stop()
+            self._render_status()
 
     def _shortcuts_line(self) -> str:
         """Four keycaps for the most-used actions, plus the full legend key."""
@@ -837,6 +920,8 @@ class HintOverlay(QWidget):
             self._streaming_card = self._new_card()
             self._ensure_visible()
         card = self._streaming_card
+        if self._pending_lbl is not None:
+            self._stop_pending()
         # Fast plain-text label during streaming (segments render on finalize).
         if card["stream_lbl"] is None:
             self._clear_card_content(card)
@@ -866,6 +951,7 @@ class HintOverlay(QWidget):
         else:
             card = self._new_card()
 
+        self._pending_lbl = None
         self._render_answer(card, text)
         self._refresh_footer()
         self._pos_chip.hide()
@@ -889,6 +975,7 @@ class HintOverlay(QWidget):
         card would be wrong.
         """
         self._streaming = False
+        self._pending_lbl = None
         self._clear_cards()
         self._pos_chip.hide()
         self.set_status("ready")
