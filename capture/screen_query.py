@@ -50,9 +50,10 @@ DOUBLE_CMD_RECALL = os.getenv("DOUBLE_CMD_RECALL", "1").strip().lower() in ("1",
 DOUBLE_CMD_WINDOW_S = float(os.getenv("DOUBLE_CMD_WINDOW_S", "0.45"))
 
 # Answer-history navigation: step back/forward through past answers. These are
-# SWALLOWED (consumed) so they don't also trigger the browser's Back/Forward.
-HOTKEY_BACK    = os.getenv("HOTKEY_BACK",    "<cmd>+left")
-HOTKEY_FORWARD = os.getenv("HOTKEY_FORWARD", "<cmd>+right")
+# SWALLOWED (consumed). Ctrl+Shift+arrows are unused by macOS, so Cmd+arrows keep
+# working as line start/end in every other app while Dash runs.
+HOTKEY_BACK    = os.getenv("HOTKEY_BACK",    "<ctrl>+<shift>+left")
+HOTKEY_FORWARD = os.getenv("HOTKEY_FORWARD", "<ctrl>+<shift>+right")
 
 # Pin toggle: keep the overlay from auto-dismissing (read at your own pace).
 HOTKEY_PIN = os.getenv("HOTKEY_PIN", "<cmd>+'")

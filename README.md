@@ -15,10 +15,10 @@ Dash runs this online pipeline:
 
 1. Capture audio from your selected input device (mic or loopback).
 2. Detect speech segments (RMS VAD; optional GRU VAD model if trained).
-3. Transcribe with Faster-Whisper (`base.en`, CPU int8).
+3. Transcribe with Groq's hosted `whisper-large-v3-turbo` (accurate on technical terms), falling back to local Faster-Whisper (`base.en`, CPU int8) when offline or on error. Set `TRANSCRIBE_PROVIDER=local` to stay fully local.
 4. Classify transcript as `technical_question`, `personal_behavioral`, or `noise`.
 5. Retrieve supporting context from ChromaDB (+ optional reranker).
-6. Generate short interview-ready guidance via Groq (default 70B) with Ollama fallback.
+6. Generate short interview-ready guidance via Groq (`openai/gpt-oss-120b`, low reasoning effort) with Gemini and Ollama fallback.
 7. Stream output to a floating PyQt5 overlay.
 
 ---
@@ -54,7 +54,9 @@ cp .env.example .env
 Update `.env` with your values:
 
 - `GROQ_API_KEY` — required for Groq
-- `LLM_MODEL` — defaults to `llama-3.3-70b-versatile`
+- `LLM_MODEL` — defaults to `openai/gpt-oss-120b` (Groq retired `llama-3.3-70b-versatile` for free/developer keys on 16 Aug 2026)
+- `GROQ_VISION_MODEL` — defaults to `qwen/qwen3.8-27b` (replaces the retired `llama-4-scout`)
+- `GROQ_REASONING_EFFORT` — `low` (default, fastest), `medium` or `high` for gpt-oss
 - `CLUTCH_INPUT_DEVICE` — optional input selector (e.g. `blackhole`)
 - `OVERLAY_DEMO_MODE`
   - `0` = stealth (hidden from screen capture on macOS)
@@ -169,8 +171,8 @@ Expected startup signals:
 ## Hotkey Screen Queries (Gemini)
 
 Beyond listening to audio, Dash answers on demand from anything on your screen.
-By default queries go to **Groq** (sub-second; `llama-3.3-70b` for text,
-`llama-4-scout` for screenshots) with **Google Gemini** as automatic fallback —
+By default queries go to **Groq** (sub-second; `openai/gpt-oss-120b` for text,
+`qwen/qwen3.8-27b` for screenshots) with **Google Gemini** as automatic fallback —
 set `HOTKEY_PROVIDER=gemini` to flip the order. Answers stream into the same overlay.
 
 | Hotkey | Action |
@@ -197,6 +199,16 @@ Memory now **persists across restarts**: it's mirrored to `MEMORY_FILE`
 last activity was within `MEMORY_SESSION_TTL_MINUTES` (default 120) — otherwise
 it starts fresh. Press `Cmd+Shift+X` (`HOTKEY_CLEAR`) any time to wipe it and
 get a clean slate. Set `MEMORY_PERSIST=0` to disable disk persistence entirely.
+
+### Answer history and session log
+
+- `Ctrl+Shift+←` / `Ctrl+Shift+→` step through the last 100 answers (moved off `Cmd+←/→` so line start/end keeps working in other apps).
+- Every question and answer is also appended to `data/session_log.md` (gitignored), so a whole practice session can be read back in order. Disable with `SESSION_LOG=0`.
+
+### Install notes
+
+- Use Python 3.12 (`python3.12 -m venv .venv`). Some pinned packages have no wheels for 3.14 yet.
+- `PyQt5>=5.15.11` is required on Apple Silicon (5.15.9 has no arm64 wheel).
 
 ### Required macOS permissions
 

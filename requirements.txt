@@ -28,7 +28,7 @@ scikit-learn==1.6.1
 matplotlib==3.10.1
 
 # UI
-PyQt5==5.15.9
+PyQt5>=5.15.11  # 5.15.9 has no Apple Silicon wheel
 
 # Global hotkeys for on-demand screen queries (Cmd+Shift+G / Cmd+Shift+I)
 pynput>=1.7,<2

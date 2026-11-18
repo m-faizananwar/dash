@@ -408,8 +408,77 @@ _NO_SPEECH_MAX   = float(os.getenv("WHISPER_NO_SPEECH_MAX", "0.6"))   # drop seg
 _AVG_LOGPROB_MIN = float(os.getenv("WHISPER_AVG_LOGPROB_MIN", "-0.9"))  # drop seg below this confidence
 
 
+TRANSCRIBE_PROVIDER = os.getenv("TRANSCRIBE_PROVIDER", "groq").strip().lower()
+GROQ_WHISPER_MODEL  = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
+_groq_asr_client = None
+
+
+def _gate_and_clean(segments) -> str:
+    """Keep only segments Whisper is confident are real speech, then clean.
+
+    Works for faster-whisper segment objects and Groq verbose_json dicts.
+    This is what rejects music/reels/ambient captured from system audio: such
+    segments come back with high no_speech_prob and/or very low avg_logprob.
+    """
+    kept = []
+    for seg in segments:
+        get = (seg.get if isinstance(seg, dict) else lambda k, d=None: getattr(seg, k, d))
+        nsp = get("no_speech_prob", 0.0) or 0.0
+        alp = get("avg_logprob", 0.0) or 0.0
+        text = (get("text", "") or "").strip()
+        if nsp > _NO_SPEECH_MAX or alp < _AVG_LOGPROB_MIN:
+            print(f"[AUDIO] Dropped non-speech segment "
+                  f"(no_speech={nsp:.2f}, logprob={alp:.2f}): '{text[:50]}'")
+            continue
+        kept.append(text)
+    raw = " ".join(kept).strip()
+    return _apply_cs_corrections(_clean_transcript(raw))
+
+
+def _transcribe_groq(audio: np.ndarray) -> str:
+    """Transcribe with Groq's hosted Whisper (large-v3-turbo): far more accurate
+    on technical vocabulary than the local base.en model, and still fast."""
+    global _groq_asr_client
+    import io, wave
+    if _groq_asr_client is None:
+        from groq import Groq
+        _groq_asr_client = Groq(api_key=os.environ["GROQ_API_KEY"], timeout=8.0, max_retries=0)
+    pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SAMPLE_RATE); w.writeframes(pcm)
+    t0 = time.perf_counter()
+    resp = _groq_asr_client.audio.transcriptions.create(
+        file=("utterance.wav", buf.getvalue()),
+        model=GROQ_WHISPER_MODEL,
+        language="en",
+        prompt=INITIAL_PROMPT[:800],
+        response_format="verbose_json",
+        temperature=0.0,
+    )
+    data = resp if isinstance(resp, dict) else resp.model_dump() if hasattr(resp, "model_dump") else dict(resp)
+    segments = data.get("segments") or [{"text": data.get("text", "")}]
+    print(f"[AUDIO] Groq {GROQ_WHISPER_MODEL} {(time.perf_counter() - t0) * 1000:.0f}ms")
+    return _gate_and_clean(segments)
+
+
 def _transcribe(audio: np.ndarray) -> str:
-    """Transcribe a complete utterance captured by the VAD loop."""
+    """Transcribe a complete utterance captured by the VAD loop.
+
+    Uses Groq's hosted Whisper when TRANSCRIBE_PROVIDER=groq (default) and a
+    GROQ_API_KEY is set, and falls back to the local faster-whisper model on
+    any error or when offline.
+    """
+    if TRANSCRIBE_PROVIDER == "groq" and os.getenv("GROQ_API_KEY"):
+        try:
+            return _transcribe_groq(audio)
+        except Exception as e:
+            print(f"[AUDIO] Groq transcription failed ({type(e).__name__}: {e}); using local Whisper")
+    return _transcribe_local(audio)
+
+
+def _transcribe_local(audio: np.ndarray) -> str:
+    """Transcribe with the local faster-whisper model (CPU, int8)."""
     model = _get_whisper_model()
 
     segments, _info = model.transcribe(
@@ -428,22 +497,7 @@ def _transcribe(audio: np.ndarray) -> str:
         word_timestamps=False,
     )
 
-    # Keep only segments Whisper is confident are real speech. This is what
-    # rejects music/reels/ambient captured from system audio: such segments
-    # come back with high no_speech_prob and/or very low avg_logprob.
-    kept = []
-    for seg in segments:
-        nsp = getattr(seg, "no_speech_prob", 0.0)
-        alp = getattr(seg, "avg_logprob", 0.0)
-        if nsp > _NO_SPEECH_MAX or alp < _AVG_LOGPROB_MIN:
-            print(f"[AUDIO] Dropped non-speech segment "
-                  f"(no_speech={nsp:.2f}, logprob={alp:.2f}): '{seg.text.strip()[:50]}'")
-            continue
-        kept.append(seg.text.strip())
-
-    raw = " ".join(kept).strip()
-    cleaned = _clean_transcript(raw)
-    return _apply_cs_corrections(cleaned)
+    return _gate_and_clean(segments)
 
 
 # ---------------------------------------------------------------------------

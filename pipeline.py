@@ -34,6 +34,7 @@ from classifier.predict import predict
 from rag.retriever import retrieve, retrieve_resume, verify_collection_exists
 
 from llm.hint_gen import generate_hint
+from llm import session_log
 from llm import gemini_gen, memory, query_gen
 import question_log
 from audio.capture import start_capture
@@ -209,6 +210,7 @@ def _process_question(text: str) -> None:
 
         # Remember this turn so follow-up questions (spoken or via hotkey) have context.
         memory.add_turn(text, hint, source="audio")
+        session_log.log_turn(text, hint, source="audio")
         _record_answer(hint)
 
         # Final emit: switches overlay from plain streaming text to formatted HTML
@@ -246,6 +248,7 @@ def _run_gemini_query(question_label: str, generate, image_ctx=None) -> None:
             memory.add_image_turn(answer, image_ctx[0], image_ctx[1], question=question_label)
         else:
             memory.add_turn(question_label, answer, source="hotkey")
+        session_log.log_turn(question_label, answer, source="hotkey")
         _record_answer(answer)
         overlay.hint_signal.emit(answer)
     except Exception as e:

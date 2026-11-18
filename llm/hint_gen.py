@@ -22,6 +22,7 @@ from typing import Callable, List, Optional
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
+from llm.groq_opts import groq_extra, token_budget
 from dotenv import load_dotenv
 
 load_dotenv(_ROOT / ".env", override=True)
@@ -31,7 +32,7 @@ from llm import memory
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-GROQ_MODEL   = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL   = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 # 220 (up from 150) so algorithmic answers that need approach + complexity + a
 # spoken example aren't cut off mid-sentence. Still short enough to stay snappy.
@@ -245,7 +246,7 @@ def _call_groq(
                 {"role": "system", "content": system},
                 {"role": "user",   "content": user},
             ],
-            max_tokens=MAX_TOKENS,
+            max_tokens=token_budget(GROQ_MODEL, MAX_TOKENS), extra_body=groq_extra(GROQ_MODEL),
             temperature=TEMPERATURE,
             stream=True,
         )
@@ -266,7 +267,7 @@ def _call_groq(
                 {"role": "system", "content": system},
                 {"role": "user",   "content": user},
             ],
-            max_tokens=MAX_TOKENS,
+            max_tokens=token_budget(GROQ_MODEL, MAX_TOKENS), extra_body=groq_extra(GROQ_MODEL),
             temperature=TEMPERATURE,
         )
         elapsed = (time.perf_counter() - t0) * 1000
