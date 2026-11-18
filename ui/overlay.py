@@ -43,29 +43,38 @@ OVERLAY_DEMO_MODE = os.getenv("OVERLAY_DEMO_MODE", "0").strip().lower() in ("1",
 # shows what fits on screen — the rest is reachable by scrolling.
 OVERLAY_MAX_CARDS = max(1, int(os.getenv("OVERLAY_MAX_CARDS", "12")))
 
-WINDOW_WIDTH    = 460
+WINDOW_WIDTH    = 480
 EDGE_INSET      = 20
-BORDER_RADIUS   = 16          # shadcn-ish rounded panel
+BORDER_RADIUS   = 18
 
-# ── Monochrome (black & white) shadcn theme — NO colours, greys only ────────
-# Panel (drawn in paintEvent)
-BG_COLOR        = QColor(9, 9, 11, 252)        # near-black #09090b, ~99% opaque
-BORDER_COLOR    = QColor(38, 38, 40, 255)      # neutral-800 hairline #262628
+# ── Operations-console theme: graphite surfaces, one indigo accent, and
+#    status colours used only for live state (never decoration). ────────────
+BG_COLOR        = QColor(12, 13, 16, 246)      # graphite #0c0d10
+BORDER_COLOR    = QColor(255, 255, 255, 22)    # soft hairline
 
-# Text (grayscale ramp only)
-TEXT_PRIMARY    = "#ededed"                     # body text (soft white)
-TEXT_MUTED      = "#a1a1a1"                     # muted-foreground
-TEXT_DIM        = "#6f6f6f"                     # dim
-ACCENT_HEX      = "#ffffff"                     # emphasis = pure white (labels, keys)
+TEXT_PRIMARY    = "#ececf1"
+TEXT_MUTED      = "#a3a6b3"
+TEXT_DIM        = "#6b6f7c"
+ACCENT_HEX      = "#8b9dff"                     # indigo accent
+STRONG_HEX      = "#ffffff"
 
-# Cards & chrome (all neutral)
-CARD_BG         = "#161618"                     # elevated surface
-CARD_BORDER     = "#262628"
-CARD_RADIUS     = 10
-CODE_BG         = "#0b0b0d"                     # near-black code surface
-CODE_BORDER     = "#262628"
-BADGE_BG        = "rgba(255, 255, 255, 0.05)"
-DIVIDER         = "#242426"
+CARD_BG         = "rgba(255,255,255,0.035)"
+CARD_BORDER     = "rgba(255,255,255,0.07)"
+CARD_RADIUS     = 12
+CODE_BG         = "#08090b"
+CODE_BORDER     = "rgba(255,255,255,0.08)"
+INLINE_CODE_BG  = "rgba(139,157,255,0.12)"
+BADGE_BG        = "rgba(255,255,255,0.05)"
+DIVIDER         = "rgba(255,255,255,0.06)"
+
+STATUS_STYLE = {
+    # state: (label, dot colour)
+    "ready":        ("Ready",         "#6b6f7c"),
+    "listening":    ("Listening",     "#34d399"),
+    "transcribing": ("Transcribing",  "#fbbf24"),
+    "thinking":     ("Answering",     "#8b9dff"),
+    "error":        ("Error",         "#f87171"),
+}
 
 FONT_STACK      = (
     "'SF Pro Text', 'Inter', -apple-system, 'Helvetica Neue', 'Arial', sans-serif"
@@ -212,6 +221,10 @@ class HintOverlay(QWidget):
     replace_signal = pyqtSignal(str)  # history nav / status → REPLACE with one card
     pin_signal    = pyqtSignal(bool)  # toggle no-auto-dismiss (pinned) mode
     hide_signal   = pyqtSignal()      # unpin + hide the overlay immediately
+    question_signal = pyqtSignal(str, str)       # (question, source) → shown above the next answer
+    status_signal   = pyqtSignal(str)            # ready | listening | transcribing | thinking | error
+    model_signal    = pyqtSignal(str)            # active model name for the header chip
+    history_signal  = pyqtSignal(str, str, str)  # (position, question, answer) → replace view
 
     def __init__(self) -> None:
         super().__init__()
@@ -222,6 +235,7 @@ class HintOverlay(QWidget):
         self._dragging = False        # left-button drag in progress
         self._user_moved = False      # user dragged → don't auto-snap to corner
         self._drag_offset = None
+        self._pending_question = None   # (question, source) for the next card
         mode = "DEMO (capture-visible)" if not self._hide_from_capture else "STEALTH (capture-hidden)"
         print(f"[UI] Overlay mode: {mode}")
         # Become an accessory app so the overlay can float over other apps'
@@ -239,6 +253,10 @@ class HintOverlay(QWidget):
         self.replace_signal.connect(self.show_single)
         self.pin_signal.connect(self.set_pinned)
         self.hide_signal.connect(self.hide_and_unpin)
+        self.question_signal.connect(self.set_question)
+        self.status_signal.connect(self.set_status)
+        self.model_signal.connect(self.set_model)
+        self.history_signal.connect(self.show_history)
 
     # ------------------------------------------------------------------
     # Window flags
@@ -279,10 +297,25 @@ class HintOverlay(QWidget):
         screen = self._screen_geo()
         # Body budget: reserve room for header + divider + footer + margins.
         max_body = max(140, screen.height() - 2 * EDGE_INSET - 150)
-        needed = self._cards_container.sizeHint().height()
-        self._conv_scroll.setFixedHeight(max(60, min(needed, max_body)))
+        self._cards_layout.activate()
+        width = self._conv_scroll.viewport().width() or (WINDOW_WIDTH - 32)
+        lay = self._cards_layout
+        needed = lay.heightForWidth(width) if lay.hasHeightForWidth() else -1
+        if needed <= 0:
+            needed = self._cards_container.sizeHint().height()
+        self._conv_scroll.setFixedHeight(max(60, min(needed + 2, max_body)))
         self.adjustSize()
         self._reposition()
+        if not getattr(self, "_resize_again", False):
+            # Wrapped labels only know their final height after one layout
+            # pass, so measure once more on the next tick and pin to the newest.
+            self._resize_again = True
+            QTimer.singleShot(0, self._resize_second_pass)
+
+    def _resize_second_pass(self) -> None:
+        self._resize_to_content()
+        self._resize_again = False
+        self._scroll_to_newest()
 
     def _reposition(self) -> None:
         screen = self._screen_geo()
@@ -339,52 +372,48 @@ class HintOverlay(QWidget):
     # UI layout
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _chip_css(color: str = TEXT_MUTED, bg: str = BADGE_BG, border: str = CARD_BORDER) -> str:
+        return (f"color: {color}; font-family: {FONT_STACK}; font-size: 10px; font-weight: 600; "
+                f"letter-spacing: 0.02em; background: {bg}; padding: 3px 9px; "
+                f"border-radius: 10px; border: 1px solid {border};")
+
     def _setup_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 14)
+        root.setContentsMargins(16, 14, 16, 12)
         root.setSpacing(0)
 
-        # Header: wordmark + live badge
+        # Header: wordmark · status · model · pin · history position
         header = QHBoxLayout()
-        header.setSpacing(10)
+        header.setSpacing(6)
+        self._title = QLabel(
+            f'<span style="color:{ACCENT_HEX};">◆</span>&nbsp;'
+            f'<span style="color:{STRONG_HEX}; font-weight:700;">Dash</span>')
+        self._title.setTextFormat(Qt.RichText)
+        self._title.setStyleSheet(f"font-family: {FONT_STACK}; font-size: 13px; "
+                                  "letter-spacing: -0.01em; background: transparent;")
+        header.addWidget(self._title)
+        header.addStretch(1)
 
-        titles = QVBoxLayout()
-        titles.setSpacing(1)
-        titles.setContentsMargins(0, 0, 0, 0)
+        self._pos_chip = QLabel("")
+        self._pos_chip.setStyleSheet(self._chip_css(ACCENT_HEX, INLINE_CODE_BG, "rgba(139,157,255,0.25)"))
+        self._pos_chip.hide()
+        header.addWidget(self._pos_chip)
 
-        self._title = QLabel("Dash")
-        self._title.setStyleSheet(
-            f"color: {TEXT_PRIMARY}; font-family: {FONT_STACK}; "
-            "font-size: 14px; font-weight: 700; letter-spacing: -0.02em;"
-        )
+        self._pin_chip = QLabel("Pinned")
+        self._pin_chip.setStyleSheet(self._chip_css(STRONG_HEX))
+        self._pin_chip.hide()
+        header.addWidget(self._pin_chip)
 
-        self._subtitle = QLabel("interview copilot")
-        self._subtitle.setStyleSheet(
-            f"color: {TEXT_DIM}; font-family: {FONT_STACK}; "
-            "font-size: 10px; font-weight: 400; letter-spacing: 0.01em;"
-        )
+        self._model_chip = QLabel(self._short_model(os.getenv("LLM_MODEL", "openai/gpt-oss-120b")))
+        self._model_chip.setStyleSheet(self._chip_css(TEXT_DIM))
+        header.addWidget(self._model_chip)
 
-        titles.addWidget(self._title)
-        titles.addWidget(self._subtitle)
-        header.addLayout(titles, stretch=1)
-
-        # shadcn-style outline badge with a live dot.
-        self._live_badge = QLabel("● live")
-        self._live_badge.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-family: {FONT_STACK}; "
-            "font-size: 9px; font-weight: 600; letter-spacing: 0.06em; "
-            f"background: {BADGE_BG}; padding: 3px 9px; border-radius: 999px; "
-            f"border: 1px solid {CARD_BORDER};"
-        )
-        header.addWidget(self._live_badge, alignment=Qt.AlignRight | Qt.AlignTop)
+        self._live_badge = QLabel()
+        self._live_badge.setTextFormat(Qt.RichText)
+        header.addWidget(self._live_badge)
+        self.set_status("ready")
         root.addLayout(header)
-
-        root.addSpacing(12)
-
-        line = QFrame()
-        line.setFixedHeight(1)
-        line.setStyleSheet(f"background-color: {DIVIDER}; border: none;")
-        root.addWidget(line)
 
         root.addSpacing(12)
 
@@ -407,8 +436,8 @@ class HintOverlay(QWidget):
         self._conv_scroll.setStyleSheet(
             "QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget "
             "{ background: transparent; border: none; }"
-            "QScrollBar:vertical { width: 7px; background: transparent; margin: 2px; }"
-            "QScrollBar::handle:vertical { background: rgba(255,255,255,0.28); "
+            "QScrollBar:vertical { width: 6px; background: transparent; margin: 2px; }"
+            "QScrollBar::handle:vertical { background: rgba(255,255,255,0.18); "
             "border-radius: 3px; min-height: 28px; }"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
@@ -419,33 +448,59 @@ class HintOverlay(QWidget):
         self._streaming_card = None     # card currently receiving stream tokens
 
         root.addSpacing(10)
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background-color: {DIVIDER}; border: none;")
+        root.addWidget(line)
+        root.addSpacing(8)
 
-        # Footer = always-visible shortcut hints.
+        # Footer = the four shortcuts you actually use, as keycaps.
         self._footer = QLabel(self._shortcuts_line())
+        self._footer.setTextFormat(Qt.RichText)
         self._footer.setWordWrap(True)
-        self._footer.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-family: {FONT_STACK}; "
-            "font-size: 10px; font-weight: 400; letter-spacing: 0.02em;"
-        )
+        self._footer.setStyleSheet(f"color: {TEXT_DIM}; font-family: {FONT_STACK}; "
+                                   "font-size: 10px; background: transparent;")
         root.addWidget(self._footer)
 
         self.setLayout(root)
 
+    @staticmethod
+    def _short_model(name: str) -> str:
+        n = (name or "").split("/")[-1]
+        return n.replace("-instruct", "").replace("-versatile", "")
+
+    def set_status(self, state: str) -> None:
+        label, dot = STATUS_STYLE.get(state, STATUS_STYLE["ready"])
+        self._status = state
+        self._live_badge.setText(
+            f'<span style="color:{dot};">●</span>&nbsp;<span style="color:{TEXT_PRIMARY};">{label}</span>')
+        self._live_badge.setStyleSheet(self._chip_css())
+
+    def set_model(self, name: str) -> None:
+        self._model_chip.setText(self._short_model(name))
+
+    def set_question(self, question: str, source: str = "voice") -> None:
+        """Remember the question so it is shown above the next answer card."""
+        self._pending_question = ((question or "").strip(), (source or "voice").strip())
+
     def _shortcuts_line(self) -> str:
-        """Compact, always-visible shortcut hints for the footer."""
+        """Four keycaps for the most-used actions, plus the full legend key."""
+        def cap(k):
+            return (f'<span style="color:{TEXT_PRIMARY}; background:{BADGE_BG}; '
+                    f'font-family:{MONO_STACK};">&nbsp;{k}&nbsp;</span>')
         try:
             import capture.screen_query as sq
             pc = sq.pretty_chord
-            line = (f"{pc(sq.HOTKEY_TEXT)} text · {pc(sq.HOTKEY_SCREENSHOT)} screen · "
-                    f"{pc(sq.HOTKEY_PIN)} pin · {pc(sq.HOTKEY_HIDE)} hide · "
-                    f"{pc(sq.HOTKEY_PROVIDER_GROQ)}/{pc(sq.HOTKEY_PROVIDER_GEMINI)} model · "
-                    f"{pc(sq.HOTKEY_HELP)} help")
+            items = [(pc(sq.HOTKEY_TEXT), "Ask selection"), (pc(sq.HOTKEY_SCREENSHOT), "Screen"),
+                     (pc(sq.HOTKEY_BACK) + pc(sq.HOTKEY_FORWARD)[-1:], "History"),
+                     (pc(sq.HOTKEY_HELP), "All keys")]
         except Exception:
-            line = "Cmd+Shift+/ for help"
-        return ("📌 " if getattr(self, "_pinned", False) else "") + line
+            items = [("⌘⇧/", "All keys")]
+        return "&nbsp;&nbsp;&nbsp;".join(f"{cap(k)}&nbsp;{label}" for k, label in items)
 
     def _refresh_footer(self) -> None:
         self._footer.setText(self._shortcuts_line())
+        self._pin_chip.setVisible(bool(getattr(self, "_pinned", False)))
 
     def _apply_capture_mode(self) -> None:
         # Re-apply on EVERY show: Qt resets the native window level and
@@ -468,9 +523,23 @@ class HintOverlay(QWidget):
             f"QFrame {{ background: {CARD_BG}; border: 1px solid {CARD_BORDER}; "
             f"border-radius: {CARD_RADIUS}px; }}"
         )
-        col = QVBoxLayout(holder)
-        col.setContentsMargins(14, 12, 14, 12)
+        outer = QVBoxLayout(holder)
+        outer.setContentsMargins(14, 12, 14, 13)
+        outer.setSpacing(8)
+        q = self._pending_question
+        self._pending_question = None
+        if q and q[0]:
+            outer.addWidget(self._question_label(*q))
+            rule = QFrame()
+            rule.setFixedHeight(1)
+            rule.setStyleSheet(f"background-color: {DIVIDER}; border: none;")
+            outer.addWidget(rule)
+        body = QWidget()
+        body.setStyleSheet("background: transparent; border: none;")
+        col = QVBoxLayout(body)
+        col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(9)
+        outer.addWidget(body)
         self._cards_layout.addWidget(holder)
 
         card = {"holder": holder, "layout": col, "stream_lbl": None, "text": ""}
@@ -497,6 +566,20 @@ class HintOverlay(QWidget):
                 w.deleteLater()
         card["stream_lbl"] = None
 
+    def _question_label(self, question: str, source: str) -> QLabel:
+        import html as _html
+        tag = {"voice": "VOICE", "audio": "VOICE", "text": "SELECTION",
+               "screen": "SCREEN", "history": "HISTORY"}.get(source.lower(), source.upper())
+        lbl = QLabel(
+            f'<span style="color:{ACCENT_HEX}; font-size:9px; font-weight:700; '
+            f'letter-spacing:0.08em;">{tag}</span>&nbsp;&nbsp;'
+            f'<span style="color:{TEXT_MUTED};">{_html.escape(question[:220])}</span>')
+        lbl.setTextFormat(Qt.RichText)
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet(f"font-family: {FONT_STACK}; font-size: 11.5px; background: transparent; "
+                          "border: none;")
+        return lbl
+
     # -- segment rendering (prose + copyable code blocks) --------------------
     def _prose_label(self, html: str) -> QLabel:
         lbl = QLabel()
@@ -506,12 +589,12 @@ class HintOverlay(QWidget):
         lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lbl.setStyleSheet(
             f"color: {TEXT_PRIMARY}; font-family: {FONT_STACK}; background: transparent; "
-            "font-size: 13px; font-weight: 400; line-height: 158%; padding: 0; border: none;"
+            "font-size: 13.5px; font-weight: 400; padding: 0; border: none;"
         )
         lbl.setText(html)
         return lbl
 
-    def _code_block(self, code: str) -> QFrame:
+    def _code_block(self, code: str, lang: str = "") -> QFrame:
         frame = QFrame()
         frame.setStyleSheet(
             f"QFrame {{ background: {CODE_BG}; border: 1px solid {CODE_BORDER}; "
@@ -527,13 +610,13 @@ class HintOverlay(QWidget):
         hb = QHBoxLayout(header)
         hb.setContentsMargins(10, 7, 8, 0)
         hb.setSpacing(0)
-        tag = QLabel("code")
+        tag = QLabel((lang or "code").lower())
         tag.setStyleSheet(
-            f"color: {TEXT_DIM}; font-family: {MONO_STACK}; font-size: 9px; "
-            "letter-spacing: 0.08em; background: transparent; border: none;")
+            f"color: {ACCENT_HEX}; font-family: {MONO_STACK}; font-size: 9.5px; "
+            "letter-spacing: 0.06em; background: transparent; border: none;")
         hb.addWidget(tag)
         hb.addStretch(1)
-        btn = QPushButton("Copy")
+        btn = QPushButton("⧉ Copy")
         btn.setCursor(Qt.PointingHandCursor)
         btn.setStyleSheet(
             f"QPushButton {{ color: {TEXT_MUTED}; background: transparent; "
@@ -546,7 +629,7 @@ class HintOverlay(QWidget):
         def _copy(_=False, c=code, b=btn):
             QApplication.clipboard().setText(c)
             b.setText("Copied ✓")
-            QTimer.singleShot(1200, lambda: b.setText("Copy") if b else None)
+            QTimer.singleShot(1200, lambda: b.setText("⧉ Copy") if b else None)
         btn.clicked.connect(_copy)
         hb.addWidget(btn)
         v.addWidget(header)
@@ -556,8 +639,8 @@ class HintOverlay(QWidget):
         code_lbl.setTextFormat(Qt.PlainText)
         code_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         code_lbl.setStyleSheet(
-            "color: #e4e4e4; background: transparent; border: none; "
-            f"font-family: {MONO_STACK}; font-size: 11px; line-height: 146%; "
+            "color: #e6e8f0; background: transparent; border: none; "
+            f"font-family: {MONO_STACK}; font-size: 11.5px; line-height: 150%; "
             "padding: 6px 11px 11px 11px;"
         )
         v.addWidget(code_lbl)
@@ -565,17 +648,17 @@ class HintOverlay(QWidget):
 
     @staticmethod
     def _split_segments(text: str):
-        """Split on ``` fences → [('prose'|'code', payload), ...]."""
+        """Split on ``` fences → [('prose', text) | ('code', (code, lang)), ...]."""
         import re
         out = []
         for i, seg in enumerate(re.split(r"```", text.strip())):
             if i % 2 == 1:
-                code = seg
+                code, lang = seg, ""
                 if "\n" in code:
                     first, rest = code.split("\n", 1)
-                    if first.strip().isalpha() and len(first.strip()) <= 12:
-                        code = rest        # drop a leading language tag line
-                out.append(("code", code.strip("\n")))
+                    if first.strip() and re.fullmatch(r"[A-Za-z0-9+#._-]{1,15}", first.strip()):
+                        code, lang = rest, first.strip()
+                out.append(("code", (code.strip("\n"), lang)))
             elif seg.strip():
                 out.append(("prose", seg))
         return out
@@ -590,7 +673,7 @@ class HintOverlay(QWidget):
             return
         for kind, payload in segments:
             if kind == "code":
-                card["layout"].addWidget(self._code_block(payload))
+                card["layout"].addWidget(self._code_block(*payload))
             else:
                 card["layout"].addWidget(self._prose_label(self._prose_html(payload)))
 
@@ -668,27 +751,55 @@ class HintOverlay(QWidget):
 
     @staticmethod
     def _prose_html(chunk: str) -> str:
-        """Escape a prose segment; bold **markers** and leading LABEL: headers
-        in pure white (monochrome emphasis)."""
+        """Markdown-lite → Qt rich text: paragraphs, bullet and numbered lists,
+        **bold**, `inline code` chips and LABEL: headers in the accent colour."""
         import html as _html
         import re
         label_re = re.compile(r"^([A-Z][A-Z0-9 /()-]{1,24}:)(.*)$")
-        rendered = []
+        bullet_re = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)$")
+
+        def inline(t: str) -> str:
+            t = _html.escape(t)
+            t = re.sub(r"`([^`]+)`", rf'<span style="font-family:{MONO_STACK}; color:{STRONG_HEX}; '
+                                     rf'background:{INLINE_CODE_BG};">&nbsp;\1&nbsp;</span>', t)
+            t = re.sub(r"\*\*(.+?)\*\*", rf'<b style="color:{STRONG_HEX};">\1</b>', t)
+            return t
+
+        blocks, para, items = [], [], []
+
+        def flush_para():
+            if para:
+                blocks.append(f'<p style="margin:0 0 6px 0;">{" ".join(para)}</p>')
+                para.clear()
+
+        def flush_list():
+            if items:
+                rows = "".join(
+                    f'<tr><td style="color:{ACCENT_HEX}; padding:0 8px 3px 0; vertical-align:top;">•</td>'
+                    f'<td style="padding:0 0 3px 0;">{it}</td></tr>' for it in items)
+                blocks.append(f'<table cellspacing="0" cellpadding="0" style="margin:0 0 8px 0;">{rows}</table>')
+                items.clear()
+
         for raw in chunk.splitlines():
-            if not raw.strip():
-                continue
-            m = label_re.match(raw.strip())
-            if m:
-                label = _html.escape(m.group(1))
-                rest = _html.escape(m.group(2))
-                rest = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", rest)
-                line = f'<b style="color:{ACCENT_HEX};">{label}</b>{rest}'
+            line = raw.strip()
+            if not line:
+                flush_para(); flush_list(); continue
+            m_b = bullet_re.match(raw)
+            m_l = label_re.match(line)
+            if m_b:
+                flush_para(); items.append(inline(m_b.group(1)))
+            elif m_l:
+                flush_para(); flush_list()
+                blocks.append(
+                    f'<p style="margin:2px 0 4px 0;"><span style="color:{ACCENT_HEX}; font-size:10px; '
+                    f'font-weight:700; letter-spacing:0.06em;">{_html.escape(m_l.group(1).rstrip(":"))}</span></p>')
+                rest = m_l.group(2).strip()
+                if rest:
+                    para.append(inline(rest))
             else:
-                line = _html.escape(raw)
-                line = re.sub(r"\*\*(.+?)\*\*",
-                              rf'<b style="color:{ACCENT_HEX};">\1</b>', line)
-            rendered.append(line)
-        return "<br>".join(rendered)
+                flush_list(); para.append(inline(line))
+        flush_para(); flush_list()
+        return "".join(blocks)
 
     # ------------------------------------------------------------------
     # Content-scaled auto-hide
@@ -720,6 +831,8 @@ class HintOverlay(QWidget):
         rather than overwriting the one being read.
         """
         self._streaming = True
+        if getattr(self, "_status", "") != "thinking":
+            self.set_status("thinking")
         if self._streaming_card is None:
             self._streaming_card = self._new_card()
             self._ensure_visible()
@@ -731,7 +844,7 @@ class HintOverlay(QWidget):
             lbl.setTextFormat(Qt.PlainText)
             card["layout"].addWidget(lbl)
             card["stream_lbl"] = lbl
-        card["stream_lbl"].setText(partial.strip())
+        card["stream_lbl"].setText(partial.strip() + " ▍")
         self._resize_to_content()
         self._scroll_to_newest()
 
@@ -755,6 +868,8 @@ class HintOverlay(QWidget):
 
         self._render_answer(card, text)
         self._refresh_footer()
+        self._pos_chip.hide()
+        self.set_status("ready")
 
         self._resize_to_content()
         self._ensure_visible()
@@ -775,6 +890,8 @@ class HintOverlay(QWidget):
         """
         self._streaming = False
         self._clear_cards()
+        self._pos_chip.hide()
+        self.set_status("ready")
         card = self._new_card()
         self._render_answer(card, text)
         self._refresh_footer()
@@ -784,3 +901,11 @@ class HintOverlay(QWidget):
         self._scroll_to_newest()
         self._reset_hide_timer()
 
+    def show_history(self, position: str, question: str, answer: str) -> None:
+        """History navigation: replace the view with one past Q&A and show its
+        position (e.g. 3 / 12) as a chip in the header."""
+        self._pending_question = (question, "history") if question else None
+        self._pos_chip.setText(position)
+        self._pos_chip.show()
+        self.show_single(answer)
+        self._pos_chip.show()

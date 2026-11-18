@@ -56,13 +56,13 @@ _history_lock = threading.Lock()
 _pinned: bool = False   # Cmd+' toggles no-auto-dismiss mode
 
 
-def _record_answer(answer: str) -> None:
+def _record_answer(answer: str, question: str = "") -> None:
     """Append a freshly-generated answer and point the cursor at it (newest)."""
     global _history_cursor
     if not (answer or "").strip():
         return
     with _history_lock:
-        _answer_history.append(answer)
+        _answer_history.append((question or "", answer))
         # Bound it so a very long interview doesn't grow unbounded.
         if len(_answer_history) > 100:
             del _answer_history[0]
@@ -77,10 +77,10 @@ def _show_history_at(cursor: int) -> None:
             overlay.replace_signal.emit("No answers yet.")
             return
         cursor = max(0, min(cursor, n - 1))
-        answer = _answer_history[cursor]
-        pos = f"◀ {cursor + 1} / {n} ▶"
-    # Navigation REPLACES the view (single card) with a position marker.
-    overlay.replace_signal.emit(f"{pos}\n\n{answer}")
+        question, answer = _answer_history[cursor]
+        pos = f"{cursor + 1} / {n}"
+    # Navigation REPLACES the view (single card); the position shows as a chip.
+    overlay.history_signal.emit(pos, question, answer)
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +113,8 @@ def _arm_merge_timer_locked() -> None:
 def on_speech_start() -> None:
     """Interviewer began speaking → HOLD the flush (they're not done yet)."""
     global _speech_active, _pending_timer
+    if overlay is not None:
+        overlay.status_signal.emit("listening")
     with _pending_lock:
         _speech_active = True
         if _pending_timer is not None:
@@ -123,6 +125,8 @@ def on_speech_start() -> None:
 def on_speech_end() -> None:
     """An utterance finished → start the quiet-gap countdown to flush."""
     global _speech_active
+    if overlay is not None:
+        overlay.status_signal.emit("transcribing")
     with _pending_lock:
         _speech_active = False
         _arm_merge_timer_locked()
@@ -175,16 +179,20 @@ def _process_question(text: str) -> None:
         # Noise = background speech, filler, candidate's own answers
         if label == "noise":
             print("[CLASSIFY] Skipping — noise.")
+            overlay.status_signal.emit("ready")
             return
 
         # Confidence gate
         if confidence < MIN_CLASSIFIER_CONFIDENCE:
             print(f"[CLASSIFY] Skipping — confidence {confidence:.1f}% < {MIN_CLASSIFIER_CONFIDENCE}%.")
+            overlay.status_signal.emit("ready")
             return
 
         # Passed noise + confidence gates → this is a real interview question.
         # Log the clean question (garbage already filtered out by the classifier).
         question_log.log_question(text, qtype=label, source="audio", confidence=confidence)
+        overlay.question_signal.emit(text, "voice")
+        overlay.status_signal.emit("thinking")
 
         # Route retrieval by question type
         if label == "personal_behavioral":
@@ -211,13 +219,14 @@ def _process_question(text: str) -> None:
         # Remember this turn so follow-up questions (spoken or via hotkey) have context.
         memory.add_turn(text, hint, source="audio")
         session_log.log_turn(text, hint, source="audio")
-        _record_answer(hint)
+        _record_answer(hint, text)
 
         # Final emit: switches overlay from plain streaming text to formatted HTML
         overlay.hint_signal.emit(hint)
 
     except Exception as e:
         print(f"[PIPELINE] Error: {e}")
+        overlay.status_signal.emit("error")
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +251,10 @@ def _run_gemini_query(question_label: str, generate, image_ctx=None) -> None:
         def _stream_chunk(partial: str):
             overlay.stream_signal.emit(partial)
 
+        src = "screen" if image_ctx is not None or question_label.endswith(":") else "text"
+        overlay.question_signal.emit(question_label.rstrip(":") if src == "text" else
+                                     ("Screen region" if "region" in question_label.lower() else "Full screen"), src)
+        overlay.status_signal.emit("thinking")
         answer = generate(_stream_chunk)
         print(f"[HOTKEY] Answer:\n{answer}")
         if image_ctx is not None:
@@ -249,10 +262,11 @@ def _run_gemini_query(question_label: str, generate, image_ctx=None) -> None:
         else:
             memory.add_turn(question_label, answer, source="hotkey")
         session_log.log_turn(question_label, answer, source="hotkey")
-        _record_answer(answer)
+        _record_answer(answer, question_label)
         overlay.hint_signal.emit(answer)
     except Exception as e:
         print(f"[HOTKEY] Query failed: {e}")
+        overlay.status_signal.emit("error")
         overlay.replace_signal.emit(f"Query failed: {e}")
 
 
@@ -313,7 +327,9 @@ def _switch_provider(name: str) -> None:
     active = runtime.set_provider(name)
     label = "Gemini" if active == "gemini" else "Groq"
     print(f"[LLM] Provider switched → {label}")
-    overlay.replace_signal.emit(f"⚡ Switched to {label} — context kept.")
+    overlay.model_signal.emit(os.getenv("GEMINI_MODEL", "gemini") if active == "gemini"
+                              else os.getenv("LLM_MODEL", "openai/gpt-oss-120b"))
+    overlay.replace_signal.emit(f"Switched to **{label}**. Context kept.")
 
 
 def on_provider_groq() -> None:
@@ -376,11 +392,12 @@ def on_recall_last() -> None:
     with _history_lock:
         if _answer_history:
             _history_cursor = len(_answer_history) - 1
-            answer = _answer_history[_history_cursor]
+            question, answer = _answer_history[_history_cursor]
+            pos = f"{_history_cursor + 1} / {len(_answer_history)}"
         else:
             answer = None
     if answer is not None:
-        overlay.replace_signal.emit(answer)
+        overlay.history_signal.emit(pos, question, answer)
     else:
         # Fall back to persisted memory (e.g. right after an app restart).
         turns = memory.get_turns()
