@@ -201,10 +201,35 @@ def generate_from_text(selected_text: str,
     return gemini_call(on_chunk)
 
 
+def _ocr_then_text(image_path: str, note: str = "",
+                   on_chunk: Optional[Callable[[str], None]] = None) -> str:
+    """Read the screenshot on-device and answer with the text model. Used when
+    the vision model is rate-limited, so a screenshot never waits ~10-60s."""
+    from llm import ocr
+    import time as _t
+    t0 = _t.perf_counter()
+    text = ocr.read_text(image_path)
+    if not text:
+        raise RuntimeError("OCR found no text in the screenshot")
+    print(f"[OCR] Read {len(text)} chars in {(_t.perf_counter() - t0) * 1000:.0f}ms → text model")
+    prompt = ((note.strip() + "\n\n") if note.strip() else "") + (
+        "Text read from a screenshot of an interview question, code, or diagram "
+        "(OCR, may contain small errors):\n\"\"\"\n" + text[:6000] + "\n\"\"\"\n\nAnswer it.")
+    return _call_groq(prompt, GROQ_TEXT_MODEL, on_chunk=on_chunk)
+
+
 def generate_from_image(image_path: str, note: str = "",
                         on_chunk: Optional[Callable[[str], None]] = None) -> str:
-    """Answer a screenshot question via the configured provider chain."""
-    groq_call   = lambda cb: _groq_from_image(image_path, note, on_chunk=cb)
+    """Answer a screenshot question via the configured provider chain.
+    SCREENSHOT_MODE=vision (default) sends the image to the vision model and
+    falls back to on-device OCR + text model; SCREENSHOT_MODE=ocr always uses
+    OCR first (fastest, text-only questions)."""
+    vision_call = lambda cb: _groq_from_image(image_path, note, on_chunk=cb)
+    ocr_call    = lambda cb: _ocr_then_text(image_path, note, on_chunk=cb)
+    if os.getenv("SCREENSHOT_MODE", "vision").strip().lower() == "ocr":
+        groq_call = lambda cb: _dispatch("OCR", ocr_call, "Groq vision", vision_call, cb)
+    else:
+        groq_call = lambda cb: _dispatch("Groq vision", vision_call, "OCR", ocr_call, cb)
     gemini_call = lambda cb: gemini_gen.generate_from_image(image_path, note, on_chunk=cb)
 
     if runtime.get_provider() == "gemini" and gemini_gen.is_configured():

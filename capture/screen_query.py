@@ -153,7 +153,7 @@ def _shrink_image(path: str) -> str:
     tokens (Groq's free tier allows 8,000 tokens a minute per model)."""
     try:
         from PIL import Image
-        max_w = int(os.getenv("SCREENSHOT_MAX_WIDTH", "1600"))
+        max_w = int(os.getenv("SCREENSHOT_MAX_WIDTH", "1280"))
         im = Image.open(path)
         im = im.convert("RGB")
         if im.width > max_w:
