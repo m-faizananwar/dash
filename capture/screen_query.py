@@ -64,7 +64,7 @@ HOTKEY_PROVIDER_GROQ   = os.getenv("HOTKEY_PROVIDER_GROQ",   "<cmd>+<shift>+1")
 HOTKEY_PROVIDER_GEMINI = os.getenv("HOTKEY_PROVIDER_GEMINI", "<cmd>+<shift>+2")
 # Hide (and unpin) the overlay. Show the command legend.
 HOTKEY_HIDE = os.getenv("HOTKEY_HIDE", "<cmd>+<shift>+h")
-HOTKEY_HELP = os.getenv("HOTKEY_HELP", "<cmd>+<shift>+/")
+HOTKEY_HELP = os.getenv("HOTKEY_HELP", "<ctrl>+s")
 
 
 def pretty_chord(chord: str) -> str:

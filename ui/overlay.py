@@ -495,7 +495,7 @@ class HintOverlay(QWidget):
                      (pc(sq.HOTKEY_BACK) + pc(sq.HOTKEY_FORWARD)[-1:], "History"),
                      (pc(sq.HOTKEY_HELP), "All keys")]
         except Exception:
-            items = [("⌘⇧/", "All keys")]
+            items = [("⌃S", "All keys")]
         return "&nbsp;&nbsp;&nbsp;".join(f"{cap(k)}&nbsp;{label}" for k, label in items)
 
     def _refresh_footer(self) -> None:
