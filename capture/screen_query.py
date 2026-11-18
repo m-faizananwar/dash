@@ -147,6 +147,27 @@ def get_selected_text() -> str:
 # Region screenshot (macOS)
 # ---------------------------------------------------------------------------
 
+def _keep_or_remove(path: str) -> None:
+    """After a screenshot is answered: keep a copy in data/screenshots/<date>/
+    when KEEP_SCREENSHOTS=1 (so a session can be reviewed later), then delete
+    the temp file."""
+    try:
+        if os.getenv("KEEP_SCREENSHOTS", "1").strip().lower() in ("1", "true", "yes", "on"):
+            import shutil
+            from datetime import datetime
+            day = datetime.now().strftime("%Y-%m-%d")
+            dest_dir = _ROOT / "data" / "screenshots" / day
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            ext = os.path.splitext(path)[1] or ".jpg"
+            shutil.copy2(path, dest_dir / f"{datetime.now().strftime('%H-%M-%S')}{ext}")
+    except Exception as e:
+        print(f"[HOTKEY] Could not keep screenshot ({e})")
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _shrink_image(path: str) -> str:
     """Retina screenshots are 1MB+ PNGs. Downscale to at most SCREENSHOT_MAX_WIDTH
     and save as JPEG so the upload is ~5-10x smaller and uses far fewer vision
@@ -333,10 +354,7 @@ def start_hotkey_listener(
         except Exception as e:
             print(f"[HOTKEY] image query failed: {e}")
         finally:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            _keep_or_remove(path)
 
     def _run_clear() -> None:
         print("[HOTKEY] Cmd+Shift+X — clearing conversation memory ...")
@@ -377,10 +395,7 @@ def start_hotkey_listener(
         except Exception as e:
             print(f"[HOTKEY] screenshot query failed: {e}")
         finally:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            _keep_or_remove(path)
 
     def _run_provider_groq() -> None:
         try:
