@@ -16,3 +16,5 @@ dist/
 build/
 .venv/
 venv/
+# Full Q&A session log (personal runtime data)
+data/session_log.md

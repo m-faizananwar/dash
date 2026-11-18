@@ -27,6 +27,7 @@ from typing import Callable, List, Optional
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
+from llm.groq_opts import groq_extra, token_budget
 from dotenv import load_dotenv
 
 load_dotenv(_ROOT / ".env", override=True)
@@ -39,9 +40,9 @@ from llm.gemini_gen import SYSTEM_PROMPT
 # ---------------------------------------------------------------------------
 HOTKEY_PROVIDER   = os.getenv("HOTKEY_PROVIDER", "groq").strip().lower()
 GROQ_API_KEY      = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_TEXT_MODEL   = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
+GROQ_TEXT_MODEL   = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL",
-                              "meta-llama/llama-4-scout-17b-16e-instruct")
+                              "qwen/qwen3.8-27b")
 MAX_TOKENS        = int(os.getenv("HOTKEY_MAX_TOKENS", "1024"))
 TEMPERATURE       = float(os.getenv("GEMINI_TEMPERATURE", "0.2"))
 
@@ -128,7 +129,7 @@ def _call_groq_with_key(api_key: str, user_content, model: str,
     if on_chunk is not None:
         stream = client.chat.completions.create(
             model=model, messages=messages,
-            max_tokens=MAX_TOKENS, temperature=TEMPERATURE, stream=True,
+            max_tokens=token_budget(model, MAX_TOKENS), extra_body=groq_extra(model), temperature=TEMPERATURE, stream=True,
         )
         accumulated = ""
         for chunk in stream:
@@ -142,7 +143,7 @@ def _call_groq_with_key(api_key: str, user_content, model: str,
 
     response = client.chat.completions.create(
         model=model, messages=messages,
-        max_tokens=MAX_TOKENS, temperature=TEMPERATURE,
+        max_tokens=token_budget(model, MAX_TOKENS), extra_body=groq_extra(model), temperature=TEMPERATURE,
     )
     elapsed = (time.perf_counter() - t0) * 1000
     print(f"[QUERY] Groq ({model}) {elapsed:.0f}ms")
