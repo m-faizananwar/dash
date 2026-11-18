@@ -367,7 +367,7 @@ def build_commands_legend() -> str:
 
 
 def on_show_help() -> None:
-    """Cmd+Shift+/: show the command legend in the overlay."""
+    """Ctrl+S: show the command legend in the overlay."""
     overlay.replace_signal.emit(build_commands_legend())
 
 
