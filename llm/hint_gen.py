@@ -150,6 +150,18 @@ RULES:
     return system, user
 
 
+_STORIES_FILE = os.getenv("STORIES_FILE", str(Path(__file__).resolve().parent.parent / "data" / "stories.md"))
+
+
+def _story_bank() -> str:
+    """Real, approved stories the candidate can tell. Behavioral answers may
+    only narrate these, which stops the model inventing bugs or metrics."""
+    try:
+        return Path(_STORIES_FILE).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
 def _personal_prompt(question: str, resume_context: str) -> tuple:
     """
     Produces a concise first-person behavioral response grounded in resume context.
@@ -159,6 +171,10 @@ You are a real-time interview coach for Muhammad Faizan Anwar (CS student, NUST 
 Faizan's background:
 
 {resume_context}
+
+REAL STORIES (the ONLY events you may narrate for "tell me about a time",
+"a bug you fixed", "a time you led", "a challenge" questions):
+{_story_bank()}
 
 Your goal is a warm, natural, HUMAN first-person answer that Faizan can say out
 loud and sound like a great communicator — NOT a resume read aloud. Prioritize
@@ -197,6 +213,10 @@ ALWAYS:
 - STRICT grounding: do NOT invent companies, projects, metrics, roles, or tools
   not in the background above. No fabricated numbers. If specifics are missing,
   stay honest and general rather than fabricating.
+- For "tell me about a time" questions, retell ONLY one of the REAL STORIES
+  above, keeping its real problem, real cause and real outcome. Never make up
+  a bug, a root cause, a percentage, a timeline or a "10x". If no story fits
+  exactly, pick the closest one and adapt the framing, not the facts.
 - No bullets, no labels, no preamble, no mention of "STAR". Output only the
   final spoken answer.\
 """
