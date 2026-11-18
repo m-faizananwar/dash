@@ -38,3 +38,4 @@ python-dotenv==1.0.1
 
 # Datasets (for classifier training, optional)
 datasets==3.5.0
+pyobjc-framework-Vision>=10; sys_platform == 'darwin'  # on-device OCR fallback for screenshots

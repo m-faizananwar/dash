@@ -58,7 +58,7 @@ _lock = threading.Lock()
 # Recent screenshot queries (image + answer), kept in RAM only (never persisted —
 # base64 images are large). Sequential screenshots include these as visual
 # context so the model doesn't forget earlier screens.
-IMAGE_CONTEXT_MAX = int(os.getenv("IMAGE_CONTEXT_MAX", "3"))
+IMAGE_CONTEXT_MAX = int(os.getenv("IMAGE_CONTEXT_MAX", "0"))  # each old screenshot costs ~1-3K tokens
 _image_turns: Deque[dict] = deque(maxlen=IMAGE_CONTEXT_MAX)
 
 
