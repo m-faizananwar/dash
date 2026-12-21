@@ -43,9 +43,14 @@ TEMPERATURE  = 0.2
 # Candidate's static bio — fallback when ChromaDB resume chunks unavailable.
 # (The full resume in data/notes/ is the primary source via RAG; this is a
 #  compact backup so behavioral answers still ground correctly if retrieval is
-#  unavailable.)
+#  unavailable.) Kept in data/profile.md, which is gitignored: personal details
+#  never go into the repo.
 # ---------------------------------------------------------------------------
-CANDIDATE_STATIC_BIO = ""
+_PROFILE_FILE = Path(os.getenv("PROFILE_FILE", str(Path(__file__).resolve().parent.parent / "data" / "profile.md")))
+try:
+    CANDIDATE_STATIC_BIO = _PROFILE_FILE.read_text(encoding="utf-8")
+except OSError:
+    CANDIDATE_STATIC_BIO = ""
 
 _RESUME_CACHE: str = ""
 

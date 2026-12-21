@@ -141,6 +141,10 @@ Add personal/context documents:
 - `data/notes/` — notes/docs
 - `data/code/` — code files
 - `data/resume/` — resume context
+- `data/profile.md` — short bio used when retrieval is unavailable
+- `data/stories.md` — real stories for behavioral answers (one per line)
+
+These personal files are gitignored and stay on your machine.
 
 Build vector DB and (optionally) retrain models:
 
