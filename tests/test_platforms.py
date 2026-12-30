@@ -251,7 +251,10 @@ def test_mac_overlay_stays_above_full_screen_apps(monkeypatch):
     framework(monkeypatch, "AppKit", NSStatusWindowLevel=25, NSWindowSharingNone=0,
               NSWindowSharingReadOnly=1, NSWindowCollectionBehaviorCanJoinAllSpaces=1,
               NSWindowCollectionBehaviorFullScreenAuxiliary=256)
-    mac.prepare_overlay(1234, True)
+    monkeypatch.setattr("PySide6.QtGui.QGuiApplication.platformName", lambda: "offscreen")
+    assert not mac.prepare_overlay(1234, True) and calls == {}  # not a Mac window: hands off
+    monkeypatch.setattr("PySide6.QtGui.QGuiApplication.platformName", lambda: "cocoa")
+    assert mac.prepare_overlay(1234, True)
     assert calls == {"setLevel_": 25, "setCollectionBehavior_": 257, "setHidesOnDeactivate_": False,
                      "setSharingType_": 1}
 
