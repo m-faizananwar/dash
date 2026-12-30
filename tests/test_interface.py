@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -9,7 +10,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 import pytest
 from PySide6.QtQml import QQmlEngine, QQmlExpression
-from PySide6.QtCore import QMetaObject, QObject, QPointF, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QMetaObject, QObject, QPointF, QtMsgType, QUrl, qInstallMessageHandler
 from PySide6.QtWidgets import QApplication
 
 import dash_app
@@ -43,7 +44,13 @@ def open_dash(app, settings, monkeypatch):
 
     monkeypatch.setenv("DASH_MODEL_HOST", "http://127.0.0.1:9")  # never download here
     said, shells = [], []
-    before = qInstallMessageHandler(lambda _kind, _where, text: said.append(text))
+
+    def listen(kind, _where, text):
+        said.append(text)
+        if kind == QtMsgType.QtFatalMsg:  # Qt ends the program next, and pytest with it
+            print(f"Qt gave up: {text}", file=sys.__stderr__, flush=True)
+
+    before = qInstallMessageHandler(listen)
 
     def start(values=None):
         from dash_app.core.settings import Settings

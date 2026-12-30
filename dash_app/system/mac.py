@@ -97,6 +97,10 @@ def ask_permission(name: str) -> None:
 
 def prepare_overlay(view_id: int, in_capture: bool) -> bool:
     """Keep the overlay above full-screen apps and set whether screen sharing shows it."""
+    from PySide6.QtGui import QGuiApplication
+
+    if QGuiApplication.platformName() != "cocoa":  # `view_id` is only a Mac window there
+        return False
     import objc
     from AppKit import (NSStatusWindowLevel, NSWindowCollectionBehaviorCanJoinAllSpaces,
                         NSWindowCollectionBehaviorFullScreenAuxiliary, NSWindowSharingNone,
